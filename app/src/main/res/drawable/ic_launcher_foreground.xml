@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized caption bubble frame with electric violet/cyan lines -->
+    <path
+        android:fillColor="#FF7C5CFF"
+        android:pathData="M30,34 h48 a8,8 0 0,1 8,8 v22 a8,8 0 0,1 -8,8 h-26 l-10,9 v-9 h-12 a8,8 0 0,1 -8,-8 v-22 a8,8 0 0,1 8,-8 z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M38,46 h22 a2.5,2.5 0 0,1 0,5 h-22 a2.5,2.5 0 0,1 0,-5 z" />
+    <path
+        android:fillColor="#FF22D3EE"
+        android:pathData="M65,46 h6 a2.5,2.5 0 0,1 0,5 h-6 a2.5,2.5 0 0,1 0,-5 z" />
+    <path
+        android:fillColor="#FFE5E7FF"
+        android:pathData="M38,56 h14 a2.5,2.5 0 0,1 0,5 h-14 a2.5,2.5 0 0,1 0,-5 z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M57,56 h14 a2.5,2.5 0 0,1 0,5 h-14 a2.5,2.5 0 0,1 0,-5 z" />
+</vector>
