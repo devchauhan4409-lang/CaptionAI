@@ -3,7 +3,6 @@ package com.captionai.app.engine.whisper
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import com.captionai.app.data.ModelDownloadState
 import com.captionai.app.data.ModelManager
 import com.captionai.app.data.SettingsRepository
 import com.captionai.app.domain.SubtitleOps
@@ -32,16 +31,20 @@ data class TranscriptionProgress(
 
 data class TranscriptionOutcome(
     val segments: List<SubtitleSegment>,
-    val detectedLanguage: String
+    val detectedLanguage: String,
+    val warningMessage: String? = null,
+    val usedMusicFallback: Boolean = false
 )
 
 /**
- * Coordinates on-device Whisper transcription in bounded memory chunks:
+ * Coordinates on-device Whisper transcription in 30-second bounded memory chunks
+ * (matching Whisper's native encoder receptive field, ~1.92 MB per chunk):
  * 1. Ensures selected multilingual model is downloaded locally
- * 2. Streams video audio track to a temporary 16 kHz mono float32 PCM file
- * 3. Runs whisper.cpp in 45-second windows (~2.9 MB float buffer per chunk)
- * 4. Merges token-level UTF-8 bytes into word timings safe for Devanagari & English
- * 5. Supports prompt cancellation and frees native resources in finally
+ * 2. Streams video audio track to a temporary anti-aliased 16 kHz mono float32 PCM file
+ * 3. Normalizes quiet vocal/song chunks gently without clipping
+ * 4. Automatically retries audible chunks that return 0 segments in aggressive Music/Lyrics mode
+ * 5. Merges token-level UTF-8 bytes into word timings safe for Devanagari & English
+ * 6. Supports prompt cancellation and frees native resources in finally
  */
 class TranscriptionEngine(
     private val context: Context,
@@ -98,12 +101,12 @@ class TranscriptionEngine(
             coroutineContext.ensureActive()
             if (cancelRequested) throw CancellationException("Cancelled by user")
 
-            // Stage 2: Extract audio stream to disk (10% .. 24%)
+            // Stage 2: Extract anti-aliased audio stream to disk (10% .. 24%)
             onProgress(
                 TranscriptionProgress(
                     fraction = 0.10f,
                     stageTitle = "Extracting Audio",
-                    stageDetail = "Decoding speech track locally at 16 kHz mono..."
+                    stageDetail = "Decoding audio locally at 16 kHz mono..."
                 )
             )
 
@@ -133,7 +136,11 @@ class TranscriptionEngine(
                 TranscriptionProgress(
                     fraction = 0.25f,
                     stageTitle = "Loading Whisper Engine",
-                    stageDetail = "Initializing ${modelInfo.displayName} on ${settings.cpuThreads} CPU threads..."
+                    stageDetail = if (project.musicMode) {
+                        "Initializing ${modelInfo.displayName} (Music / Lyrics mode)..."
+                    } else {
+                        "Initializing ${modelInfo.displayName} on ${settings.cpuThreads} CPU threads..."
+                    }
                 )
             )
 
@@ -146,22 +153,21 @@ class TranscriptionEngine(
                     )
                 }
 
-                if (!bridge.isMultilingual()) {
-                    Log.w(TAG, "Loaded model is not multilingual; Hindi accuracy may be limited")
-                }
-
-                // Stage 4: Chunked transcription (28% .. 98%)
+                // Stage 4: Chunked 30s transcription (28% .. 98%)
                 val chunkSamples = CHUNK_SECONDS * AudioExtractor.TARGET_SAMPLE_RATE
                 val totalSamples = pcm.totalSamples
                 val totalChunks = ((totalSamples + chunkSamples - 1) / chunkSamples).toInt().coerceAtLeast(1)
 
                 val allSegments = mutableListOf<SubtitleSegment>()
-                var resolvedLang = if (project.languageOption == LanguageOption.AUTO) {
+                val resolvedLang = if (project.languageOption == LanguageOption.AUTO) {
                     "auto"
                 } else {
                     project.languageOption.whisperCode
                 }
                 var detectedLangLabel = project.languageOption.whisperCode
+                var usedMusicFallback = project.musicMode
+                var audibleChunkCount = 0
+                var maxRms = 0f
 
                 for (chunkIdx in 0 until totalChunks) {
                     coroutineContext.ensureActive()
@@ -174,26 +180,38 @@ class TranscriptionEngine(
                     val chunkOffsetMs = (offsetSamples * 1000L) / AudioExtractor.TARGET_SAMPLE_RATE
                     val samples = AudioExtractor.readFloatChunk(pcm.file, offsetSamples, count)
 
+                    val stats = AudioExtractor.computeAudioStats(samples)
+                    if (stats.rms > maxRms) maxRms = stats.rms
+                    if (stats.rms > 0.004f) {
+                        audibleChunkCount++
+                        AudioExtractor.normalizeChunkInPlace(samples, stats)
+                    } else {
+                        Log.i(TAG, "Chunk $chunkIdx appears silent (rms=${stats.rms})")
+                    }
+
                     val chunkBaseProgress = 0.28f + (chunkIdx.toFloat() / totalChunks.toFloat()) * 0.70f
                     val chunkSpan = 0.70f / totalChunks.toFloat()
 
-                    val result = bridge.transcribe(
+                    val primaryPrompt = if (project.musicMode) null else project.languageOption.initialPrompt
+
+                    var result = bridge.transcribe(
                         audioSamples = samples,
                         threads = settings.cpuThreads,
                         languageCode = resolvedLang,
-                        initialPrompt = project.languageOption.initialPrompt,
+                        initialPrompt = primaryPrompt,
                         detectLanguageOnly = false,
+                        musicMode = project.musicMode,
                         progressListener = object : ProgressListener {
                             override fun onProgress(percent: Int) {
                                 val p = (percent.coerceIn(0, 100)) / 100f
                                 onProgress(
                                     TranscriptionProgress(
                                         fraction = (chunkBaseProgress + p * chunkSpan).coerceIn(0.28f, 0.98f),
-                                        stageTitle = "Transcribing Speech",
+                                        stageTitle = if (project.musicMode) "Transcribing Lyrics / Speech" else "Transcribing Speech",
                                         stageDetail = if (totalChunks > 1) {
-                                            "Segment ${chunkIdx + 1} of $totalChunks • ${percent.coerceIn(0, 100)}%"
+                                            "Part ${chunkIdx + 1} of $totalChunks • ${percent.coerceIn(0, 100)}%"
                                         } else {
-                                            "Recognizing speech locally • ${percent.coerceIn(0, 100)}%"
+                                            "Recognizing audio locally • ${percent.coerceIn(0, 100)}%"
                                         },
                                         detectedLanguage = detectedLangLabel.takeIf { it != "auto" && it != "unknown" },
                                         completedSegments = allSegments.size
@@ -206,50 +224,74 @@ class TranscriptionEngine(
                     if (result.aborted || cancelRequested) {
                         throw CancellationException("Transcription cancelled")
                     }
-
                     if (result.statusCode != 0) {
                         throw IllegalStateException("Whisper decoding failed with error code ${result.statusCode}.")
+                    }
+
+                    var chunkSegments = extractCleanSegments(
+                        result = result,
+                        chunkOffsetMs = chunkOffsetMs,
+                        maxDurationMs = project.video.durationMs
+                    )
+
+                    // Automatic 2nd-pass fallback for songs / loud background music
+                    if (chunkSegments.isEmpty() && !project.musicMode && stats.rms > 0.004f) {
+                        Log.i(TAG, "Chunk $chunkIdx returned 0 segments despite rms=${stats.rms}; retrying in Music/Lyrics mode")
+                        usedMusicFallback = true
+                        onProgress(
+                            TranscriptionProgress(
+                                fraction = chunkBaseProgress.coerceIn(0.28f, 0.98f),
+                                stageTitle = "Retrying in Music / Lyrics Mode",
+                                stageDetail = "Strong background music detected — boosting lyric detection...",
+                                detectedLanguage = detectedLangLabel.takeIf { it != "auto" && it != "unknown" },
+                                completedSegments = allSegments.size
+                            )
+                        )
+
+                        val retryResult = bridge.transcribe(
+                            audioSamples = samples,
+                            threads = settings.cpuThreads,
+                            languageCode = resolvedLang,
+                            initialPrompt = null,
+                            detectLanguageOnly = false,
+                            musicMode = true,
+                            progressListener = null
+                        )
+                        if (retryResult != null && !retryResult.aborted && retryResult.statusCode == 0) {
+                            result = retryResult
+                            chunkSegments = extractCleanSegments(
+                                result = retryResult,
+                                chunkOffsetMs = chunkOffsetMs,
+                                maxDurationMs = project.video.durationMs
+                            )
+                        }
                     }
 
                     if (chunkIdx == 0 && result.detectedLanguage.isNotBlank() && result.detectedLanguage != "unknown") {
                         detectedLangLabel = result.detectedLanguage
                     }
 
-                    for (nativeSeg in result.segments) {
-                        val text = String(nativeSeg.textUtf8, StandardCharsets.UTF_8).trim()
-                        if (text.isEmpty()) continue
-
-                        val startMs = (chunkOffsetMs + nativeSeg.startMs).coerceIn(0L, project.video.durationMs.coerceAtLeast(1_000L))
-                        val endMs = (chunkOffsetMs + nativeSeg.endMs)
-                            .coerceIn(startMs + 200L, maxOf(startMs + 200L, project.video.durationMs))
-
-                        val rawTokens = nativeSeg.tokens.map { tok ->
-                            SubtitleOps.RawToken(
-                                startMs = chunkOffsetMs + tok.startMs,
-                                endMs = chunkOffsetMs + tok.endMs,
-                                bytes = tok.textUtf8
-                            )
-                        }
-                        val mergedWords = SubtitleOps.mergeTokensToWords(rawTokens, startMs, endMs)
-                            .ifEmpty { SubtitleOps.buildWordsForText(text, startMs, endMs) }
-
-                        allSegments.add(
-                            SubtitleSegment(
-                                id = UUID.randomUUID().toString(),
-                                startMs = startMs,
-                                endMs = endMs,
-                                text = text,
-                                words = mergedWords
-                            )
-                        )
-                    }
+                    allSegments.addAll(chunkSegments)
                 }
+
+                val warning = if (allSegments.isEmpty()) {
+                    when {
+                        audibleChunkCount == 0 ->
+                            "No audible speech or singing was detected (audio appears silent, max RMS=${"%.4f".format(maxRms)})."
+                        else ->
+                            "No lyrics or speech could be extracted over the background music. Try selecting the song's exact language (Hindi or English), enabling Music / Lyrics Mode, or switching to Small (Full) in Settings."
+                    }
+                } else null
 
                 onProgress(
                     TranscriptionProgress(
                         fraction = 1f,
-                        stageTitle = "Finishing",
-                        stageDetail = "Saved ${allSegments.size} subtitle segments",
+                        stageTitle = if (allSegments.isEmpty()) "No Captions Detected" else "Finishing",
+                        stageDetail = if (allSegments.isEmpty()) {
+                            "Check audio volume, language, or try Music / Lyrics Mode"
+                        } else {
+                            "Saved ${allSegments.size} subtitle segments"
+                        },
                         detectedLanguage = detectedLangLabel.takeIf { it != "auto" && it != "unknown" },
                         completedSegments = allSegments.size
                     )
@@ -258,7 +300,9 @@ class TranscriptionEngine(
                 Result.success(
                     TranscriptionOutcome(
                         segments = allSegments.sortedBy { it.startMs },
-                        detectedLanguage = detectedLangLabel
+                        detectedLanguage = detectedLangLabel,
+                        warningMessage = warning,
+                        usedMusicFallback = usedMusicFallback
                     )
                 )
             } finally {
@@ -271,15 +315,66 @@ class TranscriptionEngine(
             Log.e(TAG, "Transcription failed", t)
             Result.failure(t)
         } finally {
-            try {
-                tempPcm.delete()
-            } catch (_: Throwable) {
-            }
+            try { tempPcm.delete() } catch (_: Throwable) {}
         }
+    }
+
+    private fun extractCleanSegments(
+        result: NativeTranscriptionResult,
+        chunkOffsetMs: Long,
+        maxDurationMs: Long
+    ): List<SubtitleSegment> {
+        val out = mutableListOf<SubtitleSegment>()
+        for (nativeSeg in result.segments) {
+            val rawText = String(nativeSeg.textUtf8, StandardCharsets.UTF_8).trim()
+            val cleaned = cleanTranscriptLine(rawText)
+            if (cleaned.isEmpty()) continue
+
+            val startMs = (chunkOffsetMs + nativeSeg.startMs).coerceIn(0L, maxDurationMs.coerceAtLeast(1_000L))
+            val endMs = (chunkOffsetMs + nativeSeg.endMs)
+                .coerceIn(startMs + 200L, maxOf(startMs + 200L, maxDurationMs))
+
+            val rawTokens = nativeSeg.tokens.map { tok ->
+                SubtitleOps.RawToken(
+                    startMs = chunkOffsetMs + tok.startMs,
+                    endMs = chunkOffsetMs + tok.endMs,
+                    bytes = tok.textUtf8
+                )
+            }
+            val mergedWords = SubtitleOps.mergeTokensToWords(rawTokens, startMs, endMs)
+                .filter { cleanTranscriptLine(it.text).isNotEmpty() }
+                .ifEmpty { SubtitleOps.buildWordsForText(cleaned, startMs, endMs) }
+
+            out.add(
+                SubtitleSegment(
+                    id = UUID.randomUUID().toString(),
+                    startMs = startMs,
+                    endMs = endMs,
+                    text = cleaned,
+                    words = mergedWords
+                )
+            )
+        }
+        return out
     }
 
     companion object {
         private const val TAG = "TranscriptionEngine"
-        private const val CHUNK_SECONDS = 45
+        private const val CHUNK_SECONDS = 30
+
+        private val BLANK_PLACEHOLDER_REGEX = Regex(
+            "^\\s*(\\[BLANK_AUDIO]|\\(BLANK_AUDIO\\)|\\[SILENCE]|\\[NOISE]|\\(silence\\)|♪+|♫+)\\s*$",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun cleanTranscriptLine(text: String): String {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return ""
+            if (BLANK_PLACEHOLDER_REGEX.matches(trimmed)) return ""
+            return trimmed
+                .replace(Regex("\\[BLANK_AUDIO]", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
     }
 }

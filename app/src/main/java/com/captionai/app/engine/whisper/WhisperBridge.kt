@@ -81,6 +81,7 @@ class WhisperBridge : Closeable {
         languageCode: String,
         initialPrompt: String?,
         detectLanguageOnly: Boolean = false,
+        musicMode: Boolean = false,
         progressListener: ProgressListener? = null
     ): NativeTranscriptionResult? {
         val ptr = handlePtr.get()
@@ -92,6 +93,7 @@ class WhisperBridge : Closeable {
             languageCode = languageCode,
             initialPrompt = initialPrompt ?: "",
             detectLanguageOnly = detectLanguageOnly,
+            musicMode = musicMode,
             progressListener = progressListener
         )
     }
@@ -126,6 +128,7 @@ class WhisperBridge : Closeable {
         languageCode: String,
         initialPrompt: String,
         detectLanguageOnly: Boolean,
+        musicMode: Boolean,
         progressListener: ProgressListener?
     ): NativeTranscriptionResult?
 

@@ -80,7 +80,12 @@ fun CaptionAiNavHost(app: CaptionAiApp) {
                 app = app,
                 projectId = projectId,
                 onBack = { navController.popBackStack(NavRoutes.HOME, inclusive = false) },
-                onExport = { id -> navController.navigate(NavRoutes.export(id)) }
+                onExport = { id -> navController.navigate(NavRoutes.export(id)) },
+                onRetryMusicMode = { id ->
+                    navController.navigate(NavRoutes.processing(id)) {
+                        popUpTo(NavRoutes.HOME)
+                    }
+                }
             )
         }
 

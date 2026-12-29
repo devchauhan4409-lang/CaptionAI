@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -101,6 +104,7 @@ fun UploadScreen(
     var selectedVideo by remember { mutableStateOf<VideoInfo?>(null) }
     var selectedLanguage by remember { mutableStateOf(settings.defaultLanguage) }
     var selectedModelId by remember { mutableStateOf(settings.defaultModelId) }
+    var musicMode by remember { mutableStateOf(false) }
     var isInspecting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -182,6 +186,7 @@ fun UploadScreen(
                                     video = video,
                                     languageOption = selectedLanguage,
                                     modelId = selectedModelId,
+                                    musicMode = musicMode,
                                     status = ProjectStatus.DRAFT
                                 )
                                 app.projectRepository.save(project)
@@ -313,6 +318,58 @@ fun UploadScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (musicMode) AccentCyan.copy(alpha = 0.12f) else StudioSurface,
+                    border = BorderStroke(
+                        width = if (musicMode) 1.5.dp else 1.dp,
+                        color = if (musicMode) AccentCyan else StudioBorder
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = if (musicMode) AccentCyan else TextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    "Songs & Background Music",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    "Boosts lyric detection when music or beats play over vocals",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = musicMode,
+                            onCheckedChange = { musicMode = it },
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = AccentCyan,
+                                checkedThumbColor = StudioBackground
+                            )
+                        )
                     }
                 }
             }

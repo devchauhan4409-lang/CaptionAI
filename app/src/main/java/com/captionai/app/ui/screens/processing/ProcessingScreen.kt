@@ -86,6 +86,8 @@ fun ProcessingScreen(
     var retryTrigger by remember { mutableIntStateOf(0) }
     val dlState by app.modelManager.downloadState.collectAsStateWithLifecycle()
 
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     LaunchedEffect(projectId, retryTrigger) {
         errorMessage = null
         val loaded = app.projectRepository.getById(projectId)
@@ -99,14 +101,15 @@ fun ProcessingScreen(
         try {
             val outcome = app.transcriptionEngine.transcribeProject(
                 project = loaded,
-                onProgress = { p -> progress = p }
+                onProgress = { p -> mainHandler.post { progress = p } }
             )
             outcome.onSuccess { res ->
                 val updated = loaded.copy(
                     segments = res.segments,
                     detectedLanguage = res.detectedLanguage,
+                    musicMode = loaded.musicMode || res.usedMusicFallback,
                     status = ProjectStatus.READY,
-                    lastError = null
+                    lastError = res.warningMessage
                 )
                 app.projectRepository.save(updated)
                 onCompleted(projectId)

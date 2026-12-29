@@ -206,6 +206,7 @@ Java_com_captionai_app_engine_whisper_WhisperBridge_nativeTranscribe(
         jstring language_code,
         jstring initial_prompt,
         jboolean detect_language_only,
+        jboolean music_mode,
         jobject progress_listener) {
 
     auto * handle = reinterpret_cast<WhisperHandle *>(handle_ptr);
@@ -233,11 +234,13 @@ Java_com_captionai_app_engine_whisper_WhisperBridge_nativeTranscribe(
 
     const std::string lang = jstringToStdString(env, language_code);
     const std::string prompt = jstringToStdString(env, initial_prompt);
+    const bool is_music_mode = (music_mode == JNI_TRUE);
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = std::max(1, std::min(static_cast<int>(n_threads), 8));
     params.translate = false;
-    params.no_context = false;
+    // Prevent instrumental intros or blank windows from poisoning subsequent decoding
+    params.no_context = true;
     params.no_timestamps = false;
     params.single_segment = false;
     params.print_special = false;
@@ -251,11 +254,29 @@ Java_com_captionai_app_engine_whisper_WhisperBridge_nativeTranscribe(
     params.thold_ptsum = 0.01f;
     params.max_len = 0;
     params.split_on_word = false;
-    params.suppress_blank = true;
-    params.suppress_nst = true;
-    params.temperature = 0.0f;
-    params.temperature_inc = 0.2f;
+
+    // Never suppress non-speech tokens (suppress_nst=true drops singing/lyrics over music!)
+    params.suppress_nst = false;
     params.greedy.best_of = 1;
+
+    if (is_music_mode) {
+        params.suppress_blank = false;
+        params.no_speech_thold = 0.99f;
+        params.logprob_thold = -2.5f;
+        params.entropy_thold = 2.8f;
+        params.max_initial_ts = 10.0f;
+        params.temperature = 0.0f;
+        params.temperature_inc = 0.25f;
+        LOGI("Transcribing %d samples in MUSIC/LYRICS mode (lang=%s)", n_samples, lang.c_str());
+    } else {
+        params.suppress_blank = true;
+        params.no_speech_thold = 0.85f;
+        params.logprob_thold = -1.5f;
+        params.max_initial_ts = 5.0f;
+        params.temperature = 0.0f;
+        params.temperature_inc = 0.2f;
+        LOGI("Transcribing %d samples in standard mode (lang=%s)", n_samples, lang.c_str());
+    }
 
     if (lang.empty() || lang == "auto") {
         params.language = "auto";

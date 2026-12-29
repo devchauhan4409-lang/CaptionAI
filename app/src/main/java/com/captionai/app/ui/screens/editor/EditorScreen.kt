@@ -101,7 +101,8 @@ fun EditorScreen(
     app: CaptionAiApp,
     projectId: String,
     onBack: () -> Unit,
-    onExport: (projectId: String) -> Unit
+    onExport: (projectId: String) -> Unit,
+    onRetryMusicMode: (projectId: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -418,6 +419,14 @@ fun EditorScreen(
                         segments = currentProject.segments,
                         selectedId = selectedSegmentId ?: activeSeg?.id,
                         maxDurationMs = currentProject.video.durationMs,
+                        emptyWarning = currentProject.lastError,
+                        onRetryMusicMode = {
+                            scope.launch {
+                                app.projectRepository.save(currentProject.copy(musicMode = true, lastError = null))
+                                exoPlayer?.pause()
+                                onRetryMusicMode(currentProject.id)
+                            }
+                        },
                         onSelect = { seg ->
                             selectedSegmentId = seg.id
                             seekTo(seg.startMs)
@@ -488,6 +497,8 @@ private fun CaptionSegmentsList(
     segments: List<SubtitleSegment>,
     selectedId: String?,
     maxDurationMs: Long,
+    emptyWarning: String?,
+    onRetryMusicMode: () -> Unit,
     onSelect: (SubtitleSegment) -> Unit,
     onTextChange: (String, String) -> Unit,
     onTimingChange: (String, Long, Long) -> Unit,
@@ -496,15 +507,34 @@ private fun CaptionSegmentsList(
     onDelete: (String) -> Unit
 ) {
     if (segments.isEmpty()) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(24.dp),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Text(
-                "No subtitle segments yet. Tap Add to create one manually.",
-                style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary)
+                text = emptyWarning ?: "No subtitles were detected for this video.",
+                style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onRetryMusicMode,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+            ) {
+                Text(
+                    "Retry in Music / Lyrics Mode",
+                    color = StudioBackground,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                "Or tap + Add above to write captions manually.",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
             )
         }
         return

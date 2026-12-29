@@ -83,6 +83,7 @@ data class Project(
     val languageOption: LanguageOption = LanguageOption.AUTO,
     val detectedLanguage: String? = null,
     val modelId: String = WhisperModelCatalog.DEFAULT_MODEL_ID,
+    val musicMode: Boolean = false,
     val segments: List<SubtitleSegment> = emptyList(),
     val style: CaptionStyle = CaptionStyle.forPreset(CaptionPresetId.VIRAL),
     val status: ProjectStatus = ProjectStatus.DRAFT,

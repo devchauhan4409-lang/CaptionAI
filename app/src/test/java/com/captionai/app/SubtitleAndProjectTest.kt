@@ -200,4 +200,50 @@ class SubtitleAndProjectTest {
         val defaultModel = WhisperModelCatalog.findById(WhisperModelCatalog.DEFAULT_MODEL_ID)
         assertEquals("small-q5_1", defaultModel.id)
     }
+
+    @Test
+    fun biquadLowPassFilter_attenuatesHighFrequencyAliasingEnergy() {
+        val sr = 48_000
+        val filterLow = com.captionai.app.engine.media.AudioExtractor.BiquadLowPassFilter(sr, 7_000.0)
+        val filterHigh = com.captionai.app.engine.media.AudioExtractor.BiquadLowPassFilter(sr, 7_000.0)
+
+        var lowPower = 0.0
+        var highPower = 0.0
+        val n = 2_000
+        for (i in 0 until n) {
+            val lowSample = kotlin.math.sin(2.0 * kotlin.math.PI * 1_000.0 * i / sr).toFloat()
+            val highSample = kotlin.math.sin(2.0 * kotlin.math.PI * 18_000.0 * i / sr).toFloat()
+            val yLow = filterLow.process(lowSample)
+            val yHigh = filterHigh.process(highSample)
+            if (i >= 400) {
+                lowPower += yLow * yLow
+                highPower += yHigh * yHigh
+            }
+        }
+        assertTrue("1 kHz vocal tone should pass mostly intact", lowPower > highPower * 50.0)
+    }
+
+    @Test
+    fun normalizeChunkInPlace_boostsQuietVocalsWithoutClippingAndSkipsSilence() {
+        val quiet = FloatArray(1000) { i -> 0.02f * kotlin.math.sin(i * 0.1).toFloat() }
+        val before = com.captionai.app.engine.media.AudioExtractor.computeAudioStats(quiet)
+        com.captionai.app.engine.media.AudioExtractor.normalizeChunkInPlace(quiet, before)
+        val after = com.captionai.app.engine.media.AudioExtractor.computeAudioStats(quiet)
+        assertTrue("Quiet vocal chunk should be boosted", after.rms > before.rms * 3.0f)
+        assertTrue("Normalized audio must never clip", after.peak <= 1.0f)
+
+        val silence = FloatArray(1000) { 0.0005f }
+        com.captionai.app.engine.media.AudioExtractor.normalizeChunkInPlace(silence)
+        assertEquals(0.0005f, silence[0], 0.00001f)
+    }
+
+    @Test
+    fun cleanTranscriptLine_stripsBlankPlaceholdersAndKeepsLyrics() {
+        assertEquals("", com.captionai.app.engine.whisper.TranscriptionEngine.cleanTranscriptLine("[BLANK_AUDIO]"))
+        assertEquals("", com.captionai.app.engine.whisper.TranscriptionEngine.cleanTranscriptLine("♪♪"))
+        assertEquals(
+            "तेरा मेरा रिश्ता पुराना",
+            com.captionai.app.engine.whisper.TranscriptionEngine.cleanTranscriptLine("तेरा मेरा रिश्ता पुराना [BLANK_AUDIO]")
+        )
+    }
 }
